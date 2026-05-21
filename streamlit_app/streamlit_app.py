@@ -9,9 +9,17 @@ from typing import Any, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
 import streamlit as st
+
+try:
+    import plotly.express as px
+    import plotly.graph_objects as go
+except ModuleNotFoundError as exc:
+    st.set_page_config(page_title="ICU LOS Prediction", page_icon="🏥", layout="wide")
+    st.error("Plotly is required for this dashboard but is not installed in the deployment environment.")
+    st.code("pip install -r requirements.txt", language="bash")
+    st.markdown("Redeploy after adding `plotly==5.24.1` to the repository requirements file.")
+    st.stop()
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
