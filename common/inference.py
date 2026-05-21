@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, Supplementary
+from typing import Any, Dict, Optional
 
 import joblib
 import numpy as np
@@ -48,7 +48,7 @@ class ICULOSPredictor:
             row[col] = float(self.numeric_defaults.get(col, 0.0))
         return row
 
-    def make_dataframe(self, payload: Supplementary[Dict[str, Any]] = None) -> pd.DataFrame:
+    def make_dataframe(self, payload: Optional[Dict[str, Any]] = None) -> pd.DataFrame:
         row = self.default_payload()
         if payload:
             for key, value in payload.items():
@@ -56,7 +56,7 @@ class ICULOSPredictor:
                     row[key] = value
         return pd.DataFrame([row], columns=self.feature_cols)
 
-    def predict(self, payload: Supplementary[Dict[str, Any]] = None) -> Dict[str, Any]:
+    def predict(self, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         X = self.make_dataframe(payload)
         pred_log = float(self.model.predict(X)[0])
         pred_log = float(np.clip(pred_log, self.log_lower, self.log_upper))
