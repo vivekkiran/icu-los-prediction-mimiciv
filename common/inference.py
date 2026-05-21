@@ -1,3 +1,9 @@
+"""Portable inference layer for the ICU length-of-stay prediction app.
+
+The deployed app uses trained artifacts only. It does not query BigQuery and it
+contains no raw MIMIC-IV data.
+"""
+
 from __future__ import annotations
 
 import json
@@ -13,13 +19,7 @@ from sklearn.base import BaseEstimator, TransformerMixin
 
 
 class QuantileClipper(BaseEstimator, TransformerMixin):
-    """Column-wise quantile clipping used by the notebook preprocessing pipeline.
-
-    This class must be importable at inference time because the exported sklearn
-    Pipeline contains it. The training notebook originally defined this class in
-    the notebook runtime, so deployed apps must provide the same class before
-    loading the joblib artifact.
-    """
+    """Column-wise quantile clipping used by the training pipeline."""
 
     def __init__(self, lower_quantile: float = 0.005, upper_quantile: float = 0.995):
         self.lower_quantile = lower_quantile
@@ -45,67 +45,127 @@ class QuantileClipper(BaseEstimator, TransformerMixin):
 
 
 # Joblib/pickle may look for notebook-defined classes under __main__.
-# Register the class there before loading the model artifact.
-setattr(sys.modules.get("__main__"), "QuantileClipper", QuantileClipper)
+# Register this class before loading the sklearn pipeline.
+main_module = sys.modules.get("__main__")
+if main_module is not None:
+    setattr(main_module, "QuantileClipper", QuantileClipper)
+
+
+def _read_json(path: Path) -> Dict[str, Any]:
+    with path.open("r", encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def _first_existing(paths: List[Path]) -> Optional[Path]:
+    for path in paths:
+        if path.exists():
+            return path
+    return None
 
 
 class ICULOSPredictor:
-    """Portable inference wrapper for the ICU length-of-stay model."""
+    """Inference wrapper for the exported ICU LOS model and metadata."""
 
     def __init__(self, model_dir: str | Path):
-        self.model_dir = Path(model_dir)
-        self.schema_path = self.model_dir / "icu_los_feature_schema.json"
-        self.metadata_path = self.model_dir / "icu_los_model_metadata.json"
+        self.model_dir = Path(model_dir).resolve()
+        if not self.model_dir.exists():
+            raise FileNotFoundError(f"Model directory not found: {self.model_dir}")
 
-        if not self.schema_path.exists():
-            raise FileNotFoundError(f"Missing feature schema: {self.schema_path}")
-        if not self.metadata_path.exists():
-            raise FileNotFoundError(f"Missing model metadata: {self.metadata_path}")
+        self.metadata_path = _first_existing([
+            self.model_dir / "icu_los_model_metadata.json",
+            self.model_dir / "model_metadata.json",
+        ])
+        if self.metadata_path is None:
+            raise FileNotFoundError(
+                f"Missing model metadata in {self.model_dir}. Expected icu_los_model_metadata.json."
+            )
 
-        self.schema = json.loads(self.schema_path.read_text(encoding="utf-8"))
-        self.metadata = json.loads(self.metadata_path.read_text(encoding="utf-8"))
+        self.schema_path = _first_existing([
+            self.model_dir / "icu_los_feature_schema.json",
+            self.model_dir / "feature_schema.json",
+        ])
 
-        model_rel = self.metadata.get("regression_model_path", "model/icu_los_best_model.joblib")
-        model_path = self._resolve_path(model_rel)
-        if not model_path.exists():
-            # Some exports store only the file in model/.
-            alt_path = self.model_dir / "icu_los_best_model.joblib"
-            if alt_path.exists():
-                model_path = alt_path
-            else:
-                raise FileNotFoundError(f"Missing model artifact: {model_path}")
+        self.metadata = _read_json(self.metadata_path)
+        self.schema = _read_json(self.schema_path) if self.schema_path else self._schema_from_metadata()
 
+        model_path = self._resolve_model_path()
         self.model = joblib.load(model_path)
-
-        self.long_stay_models: Dict[str, Any] = {}
-        for label, rel_path in self.metadata.get("long_stay_model_paths", {}).items():
-            path = self._resolve_path(rel_path)
-            if not path.exists():
-                path = self.model_dir / Path(rel_path).name
-            if path.exists():
-                self.long_stay_models[str(label)] = joblib.load(path)
 
         self.feature_cols: List[str] = list(self.schema.get("feature_cols", []))
         self.numeric_features: List[str] = list(self.schema.get("numeric_features", []))
         self.categorical_features: List[str] = list(self.schema.get("categorical_features", []))
+
+        if not self.feature_cols:
+            self.feature_cols = self.categorical_features + self.numeric_features
+
+        if not self.feature_cols:
+            raise ValueError("Feature schema is empty. Export icu_los_feature_schema.json from the notebook.")
+
         self.numeric_defaults: Dict[str, Any] = dict(self.schema.get("numeric_defaults", {}))
         self.categorical_defaults: Dict[str, Any] = dict(self.schema.get("categorical_defaults", {}))
-        self.log_lower = float(self.schema.get("log_prediction_clip_lower", -1e9))
-        self.log_upper = float(self.schema.get("log_prediction_clip_upper", 1e9))
+        self.log_lower = float(self.schema.get("log_prediction_clip_lower", self.metadata.get("log_prediction_clip_lower", -1e9)))
+        self.log_upper = float(self.schema.get("log_prediction_clip_upper", self.metadata.get("log_prediction_clip_upper", 1e9)))
 
-    def _resolve_path(self, rel_or_abs: str | Path) -> Path:
-        path = Path(rel_or_abs)
-        if path.is_absolute():
-            return path
-        return self.model_dir.parent / path
+        self.long_stay_models: Dict[str, Any] = self._load_long_stay_models()
+
+    def _schema_from_metadata(self) -> Dict[str, Any]:
+        return {
+            "feature_cols": self.metadata.get("feature_cols", []),
+            "numeric_features": self.metadata.get("numeric_features", []),
+            "categorical_features": self.metadata.get("categorical_features", []),
+            "numeric_defaults": self.metadata.get("numeric_defaults", {}),
+            "categorical_defaults": self.metadata.get("categorical_defaults", {}),
+            "log_prediction_clip_lower": self.metadata.get("log_prediction_clip_lower", -1e9),
+            "log_prediction_clip_upper": self.metadata.get("log_prediction_clip_upper", 1e9),
+        }
+
+    def _resolve_model_path(self) -> Path:
+        rel = self.metadata.get("regression_model_path") or self.metadata.get("best_model_path")
+        candidates: List[Path] = []
+        if rel:
+            rel_path = Path(rel)
+            candidates.append(rel_path if rel_path.is_absolute() else self.model_dir.parent / rel_path)
+            candidates.append(self.model_dir / rel_path.name)
+        candidates.extend([
+            self.model_dir / "icu_los_best_model.joblib",
+            self.model_dir / "best_model.joblib",
+        ])
+        model_path = _first_existing(candidates)
+        if model_path is None:
+            raise FileNotFoundError(
+                f"Missing model artifact in {self.model_dir}. Expected icu_los_best_model.joblib."
+            )
+        return model_path
+
+    def _load_long_stay_models(self) -> Dict[str, Any]:
+        models: Dict[str, Any] = {}
+        mapping = self.metadata.get("long_stay_model_paths", {}) or {}
+        for label, rel in mapping.items():
+            path = Path(rel)
+            candidates = [path if path.is_absolute() else self.model_dir.parent / path, self.model_dir / path.name]
+            existing = _first_existing(candidates)
+            if existing is not None:
+                models[str(label)] = joblib.load(existing)
+
+        conventional = {
+            "los_gt_7d": "long_stay_classifier_7d.joblib",
+            "los_gt_14d": "long_stay_classifier_14d.joblib",
+            "los_gt_21d": "long_stay_classifier_21d.joblib",
+        }
+        for label, filename in conventional.items():
+            if label not in models:
+                path = self.model_dir / filename
+                if path.exists():
+                    models[label] = joblib.load(path)
+        return models
 
     def default_payload(self) -> Dict[str, Any]:
-        row: Dict[str, Any] = {}
-        for col in self.categorical_features:
-            row[col] = self.categorical_defaults.get(col, "Unknown")
-        for col in self.numeric_features:
-            row[col] = float(self.numeric_defaults.get(col, 0.0))
-        return row
+        payload: Dict[str, Any] = {}
+        for feature in self.categorical_features:
+            payload[feature] = self.categorical_defaults.get(feature, "Unknown")
+        for feature in self.numeric_features:
+            payload[feature] = float(self.numeric_defaults.get(feature, 0.0))
+        return payload
 
     def expected_input_schema(self) -> Dict[str, List[str]]:
         return {
@@ -121,18 +181,48 @@ class ICULOSPredictor:
                 if key in row:
                     row[key] = value
 
-        for col in self.categorical_features:
-            row[col] = "Unknown" if row.get(col) is None else str(row.get(col))
-        for col in self.numeric_features:
+        for feature in self.categorical_features:
+            value = row.get(feature, self.categorical_defaults.get(feature, "Unknown"))
+            row[feature] = "Unknown" if value is None else str(value)
+
+        for feature in self.numeric_features:
+            default = float(self.numeric_defaults.get(feature, 0.0))
             try:
-                val = float(row.get(col, self.numeric_defaults.get(col, 0.0)))
-                if not math.isfinite(val):
-                    val = float(self.numeric_defaults.get(col, 0.0))
-                row[col] = val
+                value = float(row.get(feature, default))
+                if not math.isfinite(value):
+                    value = default
             except Exception:
-                row[col] = float(self.numeric_defaults.get(col, 0.0))
+                value = default
+            row[feature] = value
 
         return pd.DataFrame([row], columns=self.feature_cols)
+
+    def _long_stay_risks(self, X: pd.DataFrame) -> Dict[str, Optional[float]]:
+        risks: Dict[str, Optional[float]] = {}
+        for label, classifier in self.long_stay_models.items():
+            try:
+                if hasattr(classifier, "predict_proba"):
+                    probability = float(classifier.predict_proba(X)[0, 1])
+                else:
+                    score = float(classifier.predict(X)[0])
+                    probability = 1.0 / (1.0 + math.exp(-score))
+                risks[label] = round(probability, 4)
+            except Exception:
+                risks[label] = None
+        return risks
+
+    def _global_interval(self, pred_days: float) -> Optional[List[float]]:
+        summaries = self.metadata.get("interval_summary") or self.metadata.get("empirical_interval_summary") or []
+        if not summaries:
+            return None
+        row = summaries[0]
+        low_resid = row.get("residual_p05_days", row.get("global_residual_p05_days"))
+        high_resid = row.get("residual_p95_days", row.get("global_residual_p95_days"))
+        if low_resid is None or high_resid is None:
+            return None
+        low = max(pred_days + float(low_resid), 0.0)
+        high = max(pred_days + float(high_resid), 0.0)
+        return [round(low, 2), round(high, 2)]
 
     def predict(self, payload: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
         X = self.make_dataframe(payload)
@@ -140,35 +230,27 @@ class ICULOSPredictor:
         pred_log = float(np.clip(pred_log, self.log_lower, self.log_upper))
         pred_days = float(max(np.expm1(pred_log), 0.0))
 
-        risks: Dict[str, Any] = {}
-        for label, clf in self.long_stay_models.items():
-            try:
-                risks[label] = round(float(clf.predict_proba(X)[0, 1]), 4)
-            except Exception as exc:
-                risks[label] = f"unavailable: {type(exc).__name__}: {exc}"
-
         return {
             "predicted_icu_los_days": round(pred_days, 2),
             "predicted_icu_los_hours": round(pred_days * 24.0, 1),
-            "best_model": self.metadata.get("best_model_name"),
-            "long_stay_risk_probabilities": risks,
+            "best_model": self.metadata.get("best_model_name", self.metadata.get("model_name", "ICU LOS model")),
+            "long_stay_risk_probabilities": self._long_stay_risks(X),
             "approx_global_90pct_interval_days": self._global_interval(pred_days),
-            "reliability_note": self.metadata.get("model_reliability_note"),
+            "reliability_note": self.metadata.get(
+                "model_reliability_note",
+                "Predictions are most reliable for short-to-moderate ICU stays and may underpredict prolonged admissions.",
+            ),
         }
-
-    def _global_interval(self, pred_days: float) -> Optional[List[float]]:
-        summaries = self.metadata.get("interval_summary", [])
-        if not summaries:
-            return None
-        first = summaries[0]
-        low_resid = first.get("residual_p05_days", first.get("global_residual_p05_days"))
-        high_resid = first.get("residual_p95_days", first.get("global_residual_p95_days"))
-        if low_resid is None or high_resid is None:
-            return None
-        low = max(pred_days + float(low_resid), 0.0)
-        high = max(pred_days + float(high_resid), 0.0)
-        return [round(low, 2), round(high, 2)]
 
     def predict_json(self, json_text: str) -> Dict[str, Any]:
         payload = json.loads(json_text) if json_text.strip() else {}
         return self.predict(payload)
+
+
+def find_model_dir(root: str | Path) -> Path:
+    root = Path(root).resolve()
+    candidates = [root / "model", root / "models"]
+    for candidate in candidates:
+        if (candidate / "icu_los_best_model.joblib").exists() or (candidate / "best_model.joblib").exists():
+            return candidate
+    return root / "model"
