@@ -1,0 +1,81 @@
+{
+  "project": "Prediction of ICU Length of Stay Using MIMIC-IV",
+  "author": "Vivek Kiran Ballakur",
+  "best_model_name": "XGBoost / Boosted Tree Regression",
+  "regression_model_path": "model/icu_los_best_model.joblib",
+  "long_stay_model_paths": {
+    "LOS > 7 days": "model/long_stay_classifier_LOS_gt_7_days.joblib",
+    "LOS > 14 days": "model/long_stay_classifier_LOS_gt_14_days.joblib",
+    "LOS > 21 days": "model/long_stay_classifier_LOS_gt_21_days.joblib"
+  },
+  "metrics": [
+    {
+      "model_name": "XGBoost / Boosted Tree Regression",
+      "mae_days": 2.0568851012550056,
+      "rmse_days": 5.16671105402467,
+      "r2_score": 0.18711589071160806,
+      "mean_actual_los_days": 3.6700007056167094,
+      "mean_predicted_los_days": 2.8519555357942132,
+      "median_actual_los_days": 1.9583333333333333,
+      "median_predicted_los_days": 2.3454089164733887,
+      "raw_pred_log_min": -0.04666857048869133,
+      "raw_pred_log_max": 3.266386032104492,
+      "clipped_prediction": true,
+      "n_features_raw": 80,
+      "metric_backend": "numba_validated",
+      "prediction_backend": "xgboost_gpu_trained_cpu_inference_warning_free",
+      "numba_accelerated_metrics": true,
+      "n_enhanced_features_available": 28
+    },
+    {
+      "model_name": "Random Forest Regression",
+      "mae_days": 2.1245950721661195,
+      "rmse_days": 5.325862173555197,
+      "r2_score": 0.13626576960470227,
+      "mean_actual_los_days": 3.6700007056167094,
+      "mean_predicted_los_days": 2.6878234570716018,
+      "median_actual_los_days": 1.9583333333333333,
+      "median_predicted_los_days": 2.3224581527943435,
+      "raw_pred_log_min": 0.23828509296448772,
+      "raw_pred_log_max": 2.455834541930173,
+      "clipped_prediction": true,
+      "n_features_raw": 80,
+      "metric_backend": "numba_validated",
+      "prediction_backend": "pipeline_default",
+      "numba_accelerated_metrics": true,
+      "n_enhanced_features_available": 28
+    },
+    {
+      "model_name": "Linear Regression",
+      "mae_days": 2.2206307690214206,
+      "rmse_days": 5.3590691359703575,
+      "r2_score": 0.12546135677452652,
+      "mean_actual_los_days": 3.6700007056167094,
+      "mean_predicted_los_days": 2.768340733846632,
+      "median_actual_los_days": 1.9583333333333333,
+      "median_predicted_los_days": 2.3044986755045995,
+      "raw_pred_log_min": -0.3923693252051792,
+      "raw_pred_log_max": 3.2830881731487924,
+      "clipped_prediction": true,
+      "n_features_raw": 80,
+      "metric_backend": "numba_validated",
+      "prediction_backend": "pipeline_default",
+      "numba_accelerated_metrics": true,
+      "n_enhanced_features_available": 28
+    }
+  ],
+  "interval_summary": [
+    {
+      "model_name": "XGBoost / Boosted Tree Regression",
+      "median_residual_days": -0.21432807048161828,
+      "residual_p05_days": -2.423884391784668,
+      "residual_p95_days": 7.6475595633188895,
+      "global_empirical_interval_coverage": 0.8999788314987299,
+      "global_mean_interval_width_days": 9.63351619886604,
+      "bucket_empirical_interval_coverage": 0.9000317527519052,
+      "bucket_mean_interval_width_days": 8.739743652601007,
+      "quantile_backend": "CuPy"
+    }
+  ],
+  "model_reliability_note": "The model is most reliable for short-to-moderate ICU stays. Rare prolonged ICU stays may be underpredicted; long-stay classifiers and intervals should be interpreted alongside the point estimate."
+}
