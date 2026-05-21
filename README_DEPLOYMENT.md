@@ -1,6 +1,6 @@
 # ICU LOS Prediction Deployment Package
 
-Author: Vivek Kiran Ballakur
+Author: Vivek Kiran Ballakur, Ariadna Bascuñana, Yassir Hamdan
 
 This folder contains a portable deployment package for the ICU length-of-stay prediction model.
 
